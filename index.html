@@ -918,7 +918,8 @@ function groundH(x, z) {
 
 const fightScene = new THREE.Scene();
 const fightCam = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.03, 2000);
-const fightRT = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: isMobile ? 0 : 4 });
+const fightRT = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: isMobile ? 0 : 2 });
+let fightScale = isMobile ? 0.7 : 1;          // adaptive resolution for the fight scene
 const fightBlit = fsQuad(new THREE.ShaderMaterial({
   vertexShader: FS_VERT,
   fragmentShader: `uniform sampler2D tMap; uniform float uFade; varying vec2 vUv;
@@ -940,7 +941,14 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 // Height fog: dust hangs low in the canyon and thins out with altitude (only the fight scene uses fog)
 THREE.ShaderChunk.fog_pars_vertex = `#ifdef USE_FOG\n varying float vFogDepth;\n varying vec3 vFogW;\n#endif`;
-THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG\n vFogDepth = - mvPosition.z;\n vFogW = (inverse(viewMatrix) * mvPosition).xyz;\n#endif`;
+THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG
+ vFogDepth = - mvPosition.z;
+ #ifdef USE_INSTANCING
+  vFogW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+ #else
+  vFogW = (modelMatrix * vec4(transformed, 1.0)).xyz;
+ #endif
+#endif`;
 THREE.ShaderChunk.fog_pars_fragment = `#ifdef USE_FOG\n uniform vec3 fogColor;\n varying float vFogDepth;\n varying vec3 vFogW;\n #ifdef FOG_EXP2\n  uniform float fogDensity;\n #else\n  uniform float fogNear;\n  uniform float fogFar;\n #endif\n#endif`;
 THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
   #ifdef FOG_EXP2
@@ -967,7 +975,7 @@ void main(){
   vec3 hor = vec3(0.4, 0.29, 0.24), zen = vec3(0.06, 0.05, 0.055);
   vec3 col = mix(hor, zen, pow(smoothstep(-0.02, 0.9, y), 0.6));
   vec2 uv = d.xz / (max(y, 0.0) + 0.15);
-  float storm = fbm(vec3(uv * 0.45 + vec2(uTime * 0.008, 0.0), 2.0));
+  float storm = fbm3(vec3(uv * 0.45 + vec2(uTime * 0.008, 0.0), 2.0));
   col *= 0.55 + 0.7 * storm;
   float sd = max(dot(d, uSun), 0.0);
   float hole = smoothstep(0.55, 0.85, storm + pow(sd, 10.0) * 0.6);
@@ -1117,7 +1125,7 @@ function terrainMaterial() {
 
 /* ---- Rocks: one displaced base shape, instanced with variation ---- */
 const rockGeo = (() => {
-  const g = new THREE.IcosahedronGeometry(1, 3), p = g.attributes.position, v = new THREE.Vector3();
+  const g = new THREE.IcosahedronGeometry(1, 2), p = g.attributes.position, v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
     const k = 1 + (jfbm(v.x * 2.2 + 5, v.y * 2.2, v.z * 2.2) - 0.5) * 0.6;
@@ -1580,7 +1588,7 @@ void main(){
   p.y = max(p.y, position.y + size * 0.18);            // billow sits on the ground instead of cutting into it
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = min(size * uScale * uPR / -mv.z, 720.0);
+  gl_PointSize = min(size * uScale * uPR / -mv.z, 340.0);
   float u = age / aP.y;
   vU = u;
   vA = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.25, 1.0, u)) * smoothstep(0.25, 1.2, -mv.z);
@@ -1592,10 +1600,7 @@ void main(){
 const DUST_FRAG = /* glsl */`
 uniform vec3 uLightV;
 varying float vA, vSeed, vU, vLit, vRot;
-float h2(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 45758.5453); }
-float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
-float fbm2(vec2 p){ float v = 0.0, a = 0.5; for(int i = 0; i < 4; i++){ v += a * n2(p); p = p * 2.07 + 13.1; a *= 0.5; } return v; }
+uniform sampler2D tNoise;
 void main(){
   vec2 c = gl_PointCoord - 0.5; c.y = -c.y;
   float r = length(c);
@@ -1603,7 +1608,7 @@ void main(){
   float cs = cos(vRot), sn = sin(vRot);
   vec2 q = mat2(cs, -sn, sn, cs) * c;
   // billowing density that erodes into wisps as the cloud ages
-  float dens = fbm2(q * 3.4 + vSeed * 31.0 + vU * 0.8);
+  float dens = texture2D(tNoise, q * 0.85 + vec2(vSeed * 0.37, vSeed * 0.71) + vU * 0.08).r * 0.68 + texture2D(tNoise, q * 2.3 - vec2(vSeed * 0.53, vSeed * 0.19)).r * 0.32;
   float shape = smoothstep(0.5, 0.05, r);
   float erode = 0.12 + vU * 0.5;
   float a = smoothstep(erode, erode + 0.38, dens * shape * 1.45) * vA * 0.5;
@@ -1638,7 +1643,13 @@ const GRIT_FRAG = /* glsl */`
 varying vec3 vC;
 void main(){ if(length(gl_PointCoord - 0.5) > 0.5) discard; gl_FragColor = vec4(vC, 1.0); }`;
 
-const pUni = { uT: { value: 0 }, uPR: { value: DPR }, uScale: { value: 800 }, uLightV: { value: new THREE.Vector3(0, 1, 0) }, uBeamC: { value: BEAM_C }, uBeamDir: { value: FSUN } };
+const dustNoise = (() => { const N = 128, R = mulberry(5), g = Float32Array.from({ length: 16 * 16 }, () => R());
+  const vn = (x, y, P) => { const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy), at = (i, j) => g[((j % P + P) % P) * 16 + ((i % P + P) % P)];
+    return lerp(lerp(at(x0, y0), at(x0 + 1, y0), sx), lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), sx), sy); };
+  const d = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { let v = 0, a = 0.5, f = 4; for (let o = 0; o < 4; o++) { v += a * vn(x / N * f, y / N * f, f); f *= 2; a *= 0.5; } const i = (y * N + x) * 4; d[i] = d[i + 1] = d[i + 2] = Math.round(clamp(v / 0.94, 0, 1) * 255); d[i + 3] = 255; }
+  const t = new THREE.DataTexture(d, N, N); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; return t; })();
+const pUni = { tNoise: { value: dustNoise }, uT: { value: 0 }, uPR: { value: DPR }, uScale: { value: 800 }, uLightV: { value: new THREE.Vector3(0, 1, 0) }, uBeamC: { value: BEAM_C }, uBeamDir: { value: FSUN } };
 {
   const D = { pos: [], dir: [], P: [], Q: [] }, K = { pos: [], v: [], P: [], C: [] };
   const tmp = new THREE.Vector3(), gc = new THREE.Color();
@@ -1669,7 +1680,7 @@ const pUni = { uT: { value: 0 }, uPR: { value: DPR }, uScale: { value: 800 }, uL
       return;
     }
     if (ev.kind === 'ground' || ev.kind === 'slide') {
-      const nD = Math.round(620 * pw);
+      const nD = Math.round(380 * pw);
       for (let k = 0; k < nD; k++) {
         randUnit(R, tmp); tmp.y = Math.abs(tmp.y) * (R() < 0.3 ? 1.2 : 0.3);
         if (ev.dir) tmp.addScaledVector(ev.dir, 0.6);
@@ -1682,7 +1693,7 @@ const pUni = { uT: { value: 0 }, uPR: { value: DPR }, uScale: { value: 800 }, uL
       return;
     }
     if (ev.kind === 'rock') {
-      for (let k = 0; k < 520; k++) {
+      for (let k = 0; k < 320; k++) {
         randUnit(R, tmp).addScaledVector(n, 0.8).normalize();
         dust(R, o, tmp, ev.t + R() * 0.06, 3 + R() * 5, 1.5 + R() * 5.5, 1.4, 0.25 + R() * 0.8, 0.3 + R() * 1.2);
       }
@@ -1704,7 +1715,7 @@ const pUni = { uT: { value: 0 }, uPR: { value: DPR }, uScale: { value: 800 }, uL
 /* ---- Ambient: wind-blown dust sheets and a distant dust devil ---- */
 const ambUni = { uTm: { value: 0 }, uPR: pUni.uPR, uScale: pUni.uScale };
 {
-  const N = isMobile ? 1400 : 3200, R = mulberry(77);
+  const N = isMobile ? 500 : 1100, R = mulberry(77);
   const pos = new Float32Array(N * 3), seed = new Float32Array(N);
   for (let i = 0; i < N; i++) { pos.set([(R() - 0.5) * 90, Math.pow(R(), 2.5) * 5, (R() - 0.5) * 70 - 3], i * 3); seed[i] = R(); }
   const g = new THREE.BufferGeometry();
@@ -1715,8 +1726,8 @@ const ambUni = { uTm: { value: 0 }, uPR: pUni.uPR, uScale: pUni.uScale };
       void main(){ vec3 p = position; p.x = mod(p.x + uTm * (2.2 + aSeed * 2.5) + 45.0, 90.0) - 45.0;
         p.y += sin(uTm * 0.7 + aSeed * 40.0) * 0.25; p.z += sin(uTm * 0.3 + aSeed * 17.0) * 0.6;
         vec4 mv = modelViewMatrix * vec4(p, 1.0); gl_Position = projectionMatrix * mv;
-        gl_PointSize = min((0.3 + aSeed * 1.4) * uScale * uPR / -mv.z, 300.0);
-        vA = (0.05 + aSeed * 0.07) * smoothstep(45.0, 35.0, abs(p.x)); }`,
+        gl_PointSize = min((0.3 + aSeed * 1.4) * uScale * uPR / -mv.z, 140.0);
+        vA = (0.08 + aSeed * 0.1) * smoothstep(45.0, 35.0, abs(p.x)); }`,
     fragmentShader: `varying float vA; void main(){ float r = length(gl_PointCoord - 0.5); if(r > 0.5) discard;
         gl_FragColor = vec4(pow(vec3(0.82, 0.55, 0.38), vec3(2.2)), smoothstep(0.5, 0.0, r) * vA); }`,
     uniforms: ambUni, transparent: true, depthWrite: false
@@ -1886,10 +1897,12 @@ function updateFight(T) {
   hH = Math.round(clamp(hH, 0, 100)); hD = Math.round(clamp(hD, 0, 100));
   fightDom.hpH.style.transform = `scaleX(${hH / 100})`; fightDom.hpHG.style.transform = `scaleX(${hH / 100})`;
   fightDom.hpD.style.transform = `scaleX(${hD / 100})`; fightDom.hpDG.style.transform = `scaleX(${hD / 100})`;
-  fightDom.hpHN.textContent = hH + '%'; fightDom.hpDN.textContent = hD + '%';
-  fightDom.clock.textContent = 'T+' + T.toFixed(2).padStart(5, '0');
-  fightDom.intro.style.opacity = 1 - smooth(0.35, 1.3, T);
-  fightDom.intro.style.visibility = T > 1.35 ? 'hidden' : 'visible';
+  setText(fightDom.hpHN, hH + '%'); setText(fightDom.hpDN, hD + '%');
+  setText(fightDom.clock, 'T+' + T.toFixed(2).padStart(5, '0'));
+  const io = (1 - smooth(0.35, 1.3, T)).toFixed(3);
+  if (fightDom.intro.style.opacity !== io) fightDom.intro.style.opacity = io;
+  const iv = T > 1.35 ? 'hidden' : 'visible';
+  if (fightDom.intro.style.visibility !== iv) fightDom.intro.style.visibility = iv;
   fightDom.top.classList.toggle('on', T > 1.1);
   let ci = -1;
   for (let i = 0; i < CAPTIONS.length; i++) if (T >= CAPTIONS[i][0]) ci = i;
@@ -1905,8 +1918,9 @@ function updateFight(T) {
   }
   const pr = tToProgress(T);
   fightDom.head.style.transform = `scaleX(${pr})`;
-  fightDom.pct.textContent = String(Math.round(pr * 100)).padStart(2, '0') + '%';
+  setText(fightDom.pct, String(Math.round(pr * 100)).padStart(2, '0') + '%');
 }
+function setText(el, s) { if (el.textContent !== s) el.textContent = s; }
 poseFighters(0);
 
 /* ---- Photo-scanned rocks (CC0, Poly Haven) replace the procedural ones once loaded ---- */
@@ -1939,15 +1953,29 @@ async function loadScannedRock(id) {
     const rocks = (await Promise.allSettled(ids.map(loadScannedRock))).filter(r => r.status === 'fulfilled').map(r => r.value);
     if (!rocks.length) return;
     // scattered rocks: split the stored transforms between the scanned variants
+    // Only rocks that are near the action and big enough to read get the ~10k-triangle scans;
+    // small and distant ones keep the cheap procedural mesh (they are lost in fog anyway).
     if (rockField.inst) {
+      const _s = new THREE.Vector3(), _t = new THREE.Vector3(), _r = new THREE.Quaternion();
+      const near = [], far = [];
+      rockField.xforms.forEach(m => {
+        m.decompose(_t, _r, _s);
+        (Math.hypot(_t.x + 1, _t.z + 2) < 13 && _s.x > 0.22 ? near : far).push(m);
+      });
       fightScene.remove(rockField.inst);
       rocks.forEach((rk, vi) => {
-        const mine = rockField.xforms.filter((_, i) => i % rocks.length === vi);
+        const mine = near.filter((_, i) => i % rocks.length === vi);
+        if (!mine.length) return;
         const im = new THREE.InstancedMesh(rk.geo, rk.mat, mine.length);
         mine.forEach((m, i) => im.setMatrixAt(i, m));
         im.castShadow = im.receiveShadow = true;
         fightScene.add(im);
       });
+      const cheap = new THREE.InstancedMesh(rockGeo, rockMat, far.length);
+      far.forEach((m, i) => cheap.setMatrixAt(i, m));
+      cheap.receiveShadow = true;
+      fightScene.add(cheap);
+      console.info(`Rocks: ${near.length} scanned near the fight, ${far.length} lightweight`);
     }
     // boulders, debris and the thrown rock
     BOULDERS.forEach((bd, i) => { const rk = rocks[i % rocks.length]; bd.mesh.geometry = rk.geo; bd.mesh.material = rk.mat; });
@@ -2117,7 +2145,7 @@ function resize() {
   composer.setSize(w, h);
   const bw = Math.max(2, Math.floor(w * DPR * BH_SCALE)), bhh = Math.max(2, Math.floor(h * DPR * BH_SCALE));
   bhRT.setSize(bw, bhh);
-  fightRT.setSize(Math.floor(w * DPR), Math.floor(h * DPR));
+  fightRT.setSize(Math.max(2, Math.floor(w * DPR * fightScale)), Math.max(2, Math.floor(h * DPR * fightScale)));
   fightCam.aspect = w / h; fightCam.updateProjectionMatrix();
   bh.material.uniforms.uRes.value.set(bw, bhh);
   worm.material.uniforms.uRes.value.set(w * DPR, h * DPR);
@@ -2153,6 +2181,25 @@ const bhCam = { dist: 15, pitch: 0.1, roll: 0.12, yaw: 0 };
 const galPos = new THREE.Vector3(0, 16, 18);
 const planetPos = new THREE.Vector3(0, 2, 26);
 let lastScroll = scrollY, vel = 0, velS = 0, travel = 0, wormTravel = 0, lyTraveled = 0;
+
+// Drops the fight's render resolution when frames run long, raises it again when there is headroom
+const perf = { last: 0, ema: 16.7, base: 16.7, lastChange: 0 };
+function adaptFightResolution(now) {
+  const ft = perf.last ? now - perf.last : 16.7;
+  perf.last = now;
+  if (ft > 250) return;                                  // tab switch / hitch: ignore
+  perf.ema = lerp(perf.ema, ft, 0.08);
+  // the display refresh caps frame rate, so compare against the fastest sustained frame time we have seen
+  perf.base = Math.min(perf.ema, lerp(perf.base, perf.ema, 0.0015));
+  if (now - perf.lastChange < 800) return;
+  let next = fightScale;
+  if (perf.ema > perf.base * 1.3) next = Math.max(0.5, fightScale - 0.1);
+  else if (perf.ema < perf.base * 1.08) next = Math.min(1, fightScale + 0.05);
+  if (Math.abs(next - fightScale) > 0.001) {
+    fightScale = next; perf.lastChange = now;
+    fightRT.setSize(Math.max(2, Math.floor(innerWidth * DPR * fightScale)), Math.max(2, Math.floor(innerHeight * DPR * fightScale)));
+  }
+}
 
 /* =====================================================================
    Main loop
@@ -2198,6 +2245,7 @@ function tick(now) {
     const target = progressToT(pinned(S.fight));
     fightT = autoplay.on ? target : lerp(fightT, target, 1 - Math.exp(-dt * 9));
     updateFight(fightT);
+    adaptFightResolution(now);
   }
   W.bh = lerp(W.bh, clamp(vH + vZ, 0, 1), k);
   W.gal = lerp(W.gal, vG, k);
