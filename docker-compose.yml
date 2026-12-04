@@ -1,0 +1,8 @@
+services:
+  odyssea:
+    build: .
+    image: odyssea-site:latest
+    container_name: odyssea
+    ports:
+      - "8080:80"
+    restart: unless-stopped
